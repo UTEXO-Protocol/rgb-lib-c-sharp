@@ -15,9 +15,10 @@ namespace RgbLib
         /// Creates a new RGB wallet
         /// </summary>
         /// <param name="walletData">JSON wallet configuration</param>
-        public RgbLibWallet(string walletData)
+        /// <param name="keys">JSON keys data</param>
+        public RgbLibWallet(string walletData, string keys)
         {
-            var r = NativeMethods.rgblib_new_wallet(walletData);
+            var r = NativeMethods.rgblib_new_wallet(walletData, keys);
             if (!r.IsSuccess)
             {
                 throw new RgbLibException("Failed to create wallet");
@@ -178,12 +179,12 @@ namespace RgbLib
         /// Begin send operation
         /// NOTE: Rust ABI fee_rate and min_confirmations are strings
         /// </summary>
-        public string SendBegin(string recipientMap, bool donation = false, string feeRate = "", string minConfirmations = "")
+        public string SendBegin(string recipientMap, bool donation = false, string feeRate = "", string minConfirmations = "", string expirationTimestampOpt = "", bool dryRun = false)
         {
             EnsureNotDisposed();
             EnsureOnline();
 
-            var r = NativeMethods.rgblib_send_begin(ref _wallet, ref _online, recipientMap, donation, feeRate, minConfirmations);
+            var r = NativeMethods.rgblib_send_begin(ref _wallet, ref _online, recipientMap, donation, feeRate, minConfirmations, expirationTimestampOpt, dryRun);
             if (!r.IsSuccess)
             {
                 throw new RgbLibException(r.GetError() ?? "Failed to begin send");

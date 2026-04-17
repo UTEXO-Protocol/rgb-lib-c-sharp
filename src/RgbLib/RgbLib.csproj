@@ -8,7 +8,7 @@
     
     <!-- NuGet Package Info -->
     <PackageId>RgbLib</PackageId>
-    <Version>0.3.0-beta.5</Version>
+    <Version>0.3.0-beta.18</Version>
     <Authors>UTEXO-Protocol</Authors>
     <Description>C# bindings for rgb-lib - RGB smart contracts library</Description>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>

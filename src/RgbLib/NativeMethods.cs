@@ -39,10 +39,11 @@ namespace RgbLib
         // Wallet Operations
         // ============================================
 
-        // Rust: rgblib_new_wallet(wallet_data: *const c_char) -> CResult
+        // Rust: rgblib_new_wallet(wallet_data: *const c_char, keys: *const c_char) -> CResult
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
         public static extern CResult rgblib_new_wallet(
-            [MarshalAs(UnmanagedType.LPUTF8Str)] string wallet_data);
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string wallet_data,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string keys);
 
         // Rust: rgblib_generate_keys(bitcoin_network: *const c_char) -> CResultString
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
@@ -159,17 +160,17 @@ namespace RgbLib
         // Transfer Operations
         // ============================================
 
-        // Rust: rgblib_blind_receive(wallet: &COpaqueStruct, asset_id_opt: *const c_char, assignment: *const c_char, duration_seconds_opt: *const c_char, transport_endpoints: *const c_char, min_confirmations: *const c_char) -> CResultString
+        // Rust: rgblib_blind_receive(wallet: &COpaqueStruct, asset_id_opt: *const c_char, assignment: *const c_char, expiration_timestamp_opt: *const c_char, transport_endpoints: *const c_char, min_confirmations: *const c_char) -> CResultString
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
         public static extern CResultString rgblib_blind_receive(
             ref COpaqueStruct wallet,
             [MarshalAs(UnmanagedType.LPUTF8Str)] string asset_id_opt,
             [MarshalAs(UnmanagedType.LPUTF8Str)] string assignment,
-            [MarshalAs(UnmanagedType.LPUTF8Str)] string duration_seconds_opt,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string expiration_timestamp_opt,
             [MarshalAs(UnmanagedType.LPUTF8Str)] string transport_endpoints,
             [MarshalAs(UnmanagedType.LPUTF8Str)] string min_confirmations);
 
-        // Rust: rgblib_send(wallet:&COpaqueStruct, online:&COpaqueStruct, recipient_map:*const c_char, donation:bool, fee_rate:*const c_char, min_confirmations:*const c_char, skip_sync:bool) -> CResultString
+        // Rust: rgblib_send(wallet:&COpaqueStruct, online:&COpaqueStruct, recipient_map:*const c_char, donation:bool, fee_rate:*const c_char, min_confirmations:*const c_char, expiration_timestamp_opt:*const c_char, skip_sync:bool) -> CResultString
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
         public static extern CResultString rgblib_send(
             ref COpaqueStruct wallet,
@@ -178,6 +179,7 @@ namespace RgbLib
             [MarshalAs(UnmanagedType.I1)] bool donation,
             [MarshalAs(UnmanagedType.LPUTF8Str)] string fee_rate,
             [MarshalAs(UnmanagedType.LPUTF8Str)] string min_confirmations,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string expiration_timestamp_opt,
             [MarshalAs(UnmanagedType.I1)] bool skip_sync);
 
         // Rust: rgblib_send_begin(...) -> CResultString
@@ -188,7 +190,9 @@ namespace RgbLib
             [MarshalAs(UnmanagedType.LPUTF8Str)] string recipient_map,
             [MarshalAs(UnmanagedType.I1)] bool donation,
             [MarshalAs(UnmanagedType.LPUTF8Str)] string fee_rate,
-            [MarshalAs(UnmanagedType.LPUTF8Str)] string min_confirmations);
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string min_confirmations,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string expiration_timestamp_opt,
+            [MarshalAs(UnmanagedType.I1)] bool dry_run);
 
         // Rust: rgblib_send_end(wallet:&COpaqueStruct, online:&COpaqueStruct, signed_psbt:*const c_char, skip_sync:bool) -> CResultString
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
