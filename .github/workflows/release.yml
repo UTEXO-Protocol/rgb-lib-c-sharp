@@ -107,7 +107,13 @@ jobs:
     name: Create Release
     needs: build
     runs-on: ubuntu-latest
-    
+    # The default GITHUB_TOKEN scope on this repo is `contents: read`, which
+    # causes softprops/action-gh-release to fail with HTTP 403 when it tries
+    # to create the tag + release. We need write access to repository
+    # contents so the action can create the release and push the tag.
+    permissions:
+      contents: write
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
