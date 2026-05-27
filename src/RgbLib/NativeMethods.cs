@@ -1,5 +1,17 @@
 // Auto-generated C# bindings for rgb-lib
 // P/Invoke declarations for the native rgb-lib C-FFI library (ABI-matched)
+//
+// Native ABI tracked: rgb-lib v0.3.0-beta.21
+//   (https://github.com/UTEXO-Protocol/rgb-lib/blob/v0.3.0-beta.21/bindings/c-ffi/src/lib.rs)
+//
+// Conventions in this file:
+//   * Every string parameter (incl. JSON payloads such as `online`) is passed
+//     through the `*const c_char` ABI as UTF-8 (`UnmanagedType.LPUTF8Str`).
+//   * `online` is no longer a `*const COpaqueStruct`; in v0.3.0-beta.21 it is
+//     a JSON-encoded `Online { id }` returned by `rgblib_go_online`.
+//   * `rgblib_go_online` itself now returns `CResultString` (the serialized
+//     `Online` JSON) instead of `CResult`.
+//   * `free_online` no longer exists — the JSON has no native lifetime.
 
 using System;
 using System.Runtime.InteropServices;
@@ -7,7 +19,7 @@ using System.Runtime.InteropServices;
 namespace RgbLib
 {
     /// <summary>
-    /// Native methods for rgb-lib C-FFI
+    /// Native methods for rgb-lib C-FFI.
     /// </summary>
     public static unsafe partial class NativeMethods
     {
@@ -17,10 +29,6 @@ namespace RgbLib
         // Memory Management
         // ============================================
 
-        // Rust: pub extern "C" fn free_online(obj: COpaqueStruct)
-        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
-        public static extern void free_online(COpaqueStruct obj);
-
         // Rust: pub extern "C" fn free_wallet(obj: COpaqueStruct)
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
         public static extern void free_wallet(COpaqueStruct obj);
@@ -29,11 +37,8 @@ namespace RgbLib
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
         public static extern void free_invoice(COpaqueStruct obj);
 
-        // NOTE: Highly recommended to add in Rust:
-        // #[no_mangle] pub extern "C" fn rgblib_free_string(s: *mut c_char) { ... }
-        // Then uncomment:
-        // [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
-        // public static extern void rgblib_free_string(IntPtr s);
+        // NOTE: `free_online` was removed in v0.3.0-beta.21. `Online` is now a
+        // JSON-encoded value with no native allocation, so nothing to free.
 
         // ============================================
         // Wallet Operations
@@ -45,23 +50,33 @@ namespace RgbLib
             [MarshalAs(UnmanagedType.LPUTF8Str)] string wallet_data,
             [MarshalAs(UnmanagedType.LPUTF8Str)] string keys);
 
-        // Rust: rgblib_generate_keys(bitcoin_network: *const c_char) -> CResultString
+        // Rust: rgblib_generate_keys(bitcoin_network: *const c_char,
+        //                           witness_version: *const c_char) -> CResultString
+        // witness_version: "Taproot" (default) | "SegWitV0"
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
         public static extern CResultString rgblib_generate_keys(
-            [MarshalAs(UnmanagedType.LPUTF8Str)] string bitcoin_network);
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string bitcoin_network,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string witness_version);
 
-        // Rust: rgblib_restore_keys(bitcoin_network: *const c_char, mnemonic: *const c_char) -> CResultString
+        // Rust: rgblib_restore_keys(bitcoin_network: *const c_char,
+        //                          mnemonic: *const c_char,
+        //                          witness_version: *const c_char) -> CResultString
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
         public static extern CResultString rgblib_restore_keys(
             [MarshalAs(UnmanagedType.LPUTF8Str)] string bitcoin_network,
-            [MarshalAs(UnmanagedType.LPUTF8Str)] string mnemonic);
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string mnemonic,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string witness_version);
 
-        // Rust: rgblib_go_online(wallet: &COpaqueStruct, skip_consistency_check: bool, electrum_url: *const c_char) -> CResult
+        // Rust: rgblib_go_online(wallet: &COpaqueStruct,
+        //                       online_options: *const c_char) -> CResultString
+        // online_options is the serialized OnlineOptions JSON:
+        //   { "indexer_url": "...", "skip_consistency_check": bool,
+        //     "vanilla_sync_lookback": <u32> }
+        // The CResultString payload is the serialized Online JSON: { "id": <u64> }
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
-        public static extern CResult rgblib_go_online(
+        public static extern CResultString rgblib_go_online(
             ref COpaqueStruct wallet,
-            [MarshalAs(UnmanagedType.I1)] bool skip_consistency_check,
-            [MarshalAs(UnmanagedType.LPUTF8Str)] string electrum_url);
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string online_options);
 
         // Rust: rgblib_get_address(wallet: &COpaqueStruct) -> CResultString
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
@@ -72,14 +87,17 @@ namespace RgbLib
         // Balance Operations
         // ============================================
 
-        // Rust: rgblib_get_btc_balance(wallet: &COpaqueStruct, online: *const COpaqueStruct, skip_sync: bool) -> CResultString
+        // Rust: rgblib_get_btc_balance(wallet: &COpaqueStruct,
+        //                             online: *const c_char, skip_sync: bool) -> CResultString
+        // `online` is now the Online JSON returned by rgblib_go_online.
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
         public static extern CResultString rgblib_get_btc_balance(
             ref COpaqueStruct wallet,
-            ref COpaqueStruct online,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string online,
             [MarshalAs(UnmanagedType.I1)] bool skip_sync);
 
-        // Rust: rgblib_get_asset_balance(wallet: &COpaqueStruct, asset_id: *const c_char) -> CResultString
+        // Rust: rgblib_get_asset_balance(wallet: &COpaqueStruct,
+        //                               asset_id: *const c_char) -> CResultString
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
         public static extern CResultString rgblib_get_asset_balance(
             ref COpaqueStruct wallet,
@@ -89,41 +107,48 @@ namespace RgbLib
         // UTXO Operations
         // ============================================
 
-        // Rust: rgblib_create_utxos(wallet: &COpaqueStruct, online: &COpaqueStruct, up_to: bool, num_opt: *const c_char, size_opt: *const c_char, fee_rate: *const c_char, skip_sync: bool) -> CResultString
+        // Rust: rgblib_create_utxos(wallet, online: *const c_char, up_to,
+        //                          num_opt, size_opt, fee_rate, skip_sync) -> CResultString
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
         public static extern CResultString rgblib_create_utxos(
             ref COpaqueStruct wallet,
-            ref COpaqueStruct online,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string online,
             [MarshalAs(UnmanagedType.I1)] bool up_to,
             [MarshalAs(UnmanagedType.LPUTF8Str)] string num_opt,
             [MarshalAs(UnmanagedType.LPUTF8Str)] string size_opt,
             [MarshalAs(UnmanagedType.LPUTF8Str)] string fee_rate,
             [MarshalAs(UnmanagedType.I1)] bool skip_sync);
 
-        // Rust: rgblib_create_utxos_begin(...) -> CResultString
+        // Rust: rgblib_create_utxos_begin(wallet, online: *const c_char, up_to,
+        //                                num_opt, size_opt, fee_rate,
+        //                                skip_sync, dry_run) -> CResultString
+        // NEW in v0.3.0-beta.21: added `dry_run` at the end.
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
         public static extern CResultString rgblib_create_utxos_begin(
             ref COpaqueStruct wallet,
-            ref COpaqueStruct online,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string online,
             [MarshalAs(UnmanagedType.I1)] bool up_to,
             [MarshalAs(UnmanagedType.LPUTF8Str)] string num_opt,
             [MarshalAs(UnmanagedType.LPUTF8Str)] string size_opt,
             [MarshalAs(UnmanagedType.LPUTF8Str)] string fee_rate,
-            [MarshalAs(UnmanagedType.I1)] bool skip_sync);
+            [MarshalAs(UnmanagedType.I1)] bool skip_sync,
+            [MarshalAs(UnmanagedType.I1)] bool dry_run);
 
-        // Rust: rgblib_create_utxos_end(wallet: &COpaqueStruct, online: &COpaqueStruct, signed_psbt: *const c_char, skip_sync: bool) -> CResultString
+        // Rust: rgblib_create_utxos_end(wallet, online: *const c_char,
+        //                              signed_psbt) -> CResultString
+        // CHANGED in v0.3.0-beta.21: `skip_sync` parameter removed.
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
         public static extern CResultString rgblib_create_utxos_end(
             ref COpaqueStruct wallet,
-            ref COpaqueStruct online,
-            [MarshalAs(UnmanagedType.LPUTF8Str)] string signed_psbt,
-            [MarshalAs(UnmanagedType.I1)] bool skip_sync);
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string online,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string signed_psbt);
 
-        // Rust: rgblib_list_unspents(wallet: &COpaqueStruct, online: &COpaqueStruct, settled_only: bool, skip_sync: bool) -> CResultString
+        // Rust: rgblib_list_unspents(wallet, online: *const c_char,
+        //                           settled_only, skip_sync) -> CResultString
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
         public static extern CResultString rgblib_list_unspents(
             ref COpaqueStruct wallet,
-            ref COpaqueStruct online,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string online,
             [MarshalAs(UnmanagedType.I1)] bool settled_only,
             [MarshalAs(UnmanagedType.I1)] bool skip_sync);
 
@@ -131,13 +156,13 @@ namespace RgbLib
         // Asset Operations
         // ============================================
 
-        // Rust: rgblib_list_assets(wallet: &COpaqueStruct, filter_asset_schemas: *const c_char) -> CResultString
+        // Rust: rgblib_list_assets(wallet, filter_asset_schemas) -> CResultString
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
         public static extern CResultString rgblib_list_assets(
             ref COpaqueStruct wallet,
             [MarshalAs(UnmanagedType.LPUTF8Str)] string filter_asset_schemas);
 
-        // Rust: rgblib_issue_asset_nia(wallet: &COpaqueStruct, ticker: *const c_char, name: *const c_char, precision: *const c_char, amounts: *const c_char) -> CResultString
+        // Rust: rgblib_issue_asset_nia(wallet, ticker, name, precision, amounts) -> CResultString
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
         public static extern CResultString rgblib_issue_asset_nia(
             ref COpaqueStruct wallet,
@@ -146,7 +171,8 @@ namespace RgbLib
             [MarshalAs(UnmanagedType.LPUTF8Str)] string precision,
             [MarshalAs(UnmanagedType.LPUTF8Str)] string amounts);
 
-        // Rust: rgblib_issue_asset_cfa(wallet: &COpaqueStruct, name: *const c_char, details_opt: *const c_char, precision: *const c_char, amounts: *const c_char, file_path_opt: *const c_char) -> CResultString
+        // Rust: rgblib_issue_asset_cfa(wallet, name, details_opt, precision,
+        //                             amounts, file_path_opt) -> CResultString
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
         public static extern CResultString rgblib_issue_asset_cfa(
             ref COpaqueStruct wallet,
@@ -160,7 +186,9 @@ namespace RgbLib
         // Transfer Operations
         // ============================================
 
-        // Rust: rgblib_blind_receive(wallet: &COpaqueStruct, asset_id_opt: *const c_char, assignment: *const c_char, expiration_timestamp_opt: *const c_char, transport_endpoints: *const c_char, min_confirmations: *const c_char) -> CResultString
+        // Rust: rgblib_blind_receive(wallet, asset_id_opt, assignment,
+        //                           expiration_timestamp_opt, transport_endpoints,
+        //                           min_confirmations) -> CResultString
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
         public static extern CResultString rgblib_blind_receive(
             ref COpaqueStruct wallet,
@@ -170,23 +198,27 @@ namespace RgbLib
             [MarshalAs(UnmanagedType.LPUTF8Str)] string transport_endpoints,
             [MarshalAs(UnmanagedType.LPUTF8Str)] string min_confirmations);
 
-        // Rust: rgblib_send(wallet:&COpaqueStruct, online:&COpaqueStruct, recipient_map:*const c_char, donation:bool, fee_rate:*const c_char, min_confirmations:*const c_char, expiration_timestamp_opt:*const c_char, skip_sync:bool) -> CResultString
+        // Rust: rgblib_send(wallet, online: *const c_char, recipient_map,
+        //                  donation, fee_rate, min_confirmations,
+        //                  expiration_timestamp_opt) -> CResultString
+        // CHANGED in v0.3.0-beta.21: `skip_sync` parameter removed.
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
         public static extern CResultString rgblib_send(
             ref COpaqueStruct wallet,
-            ref COpaqueStruct online,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string online,
             [MarshalAs(UnmanagedType.LPUTF8Str)] string recipient_map,
             [MarshalAs(UnmanagedType.I1)] bool donation,
             [MarshalAs(UnmanagedType.LPUTF8Str)] string fee_rate,
             [MarshalAs(UnmanagedType.LPUTF8Str)] string min_confirmations,
-            [MarshalAs(UnmanagedType.LPUTF8Str)] string expiration_timestamp_opt,
-            [MarshalAs(UnmanagedType.I1)] bool skip_sync);
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string expiration_timestamp_opt);
 
-        // Rust: rgblib_send_begin(...) -> CResultString
+        // Rust: rgblib_send_begin(wallet, online: *const c_char, recipient_map,
+        //                        donation, fee_rate, min_confirmations,
+        //                        expiration_timestamp_opt, dry_run) -> CResultString
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
         public static extern CResultString rgblib_send_begin(
             ref COpaqueStruct wallet,
-            ref COpaqueStruct online,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string online,
             [MarshalAs(UnmanagedType.LPUTF8Str)] string recipient_map,
             [MarshalAs(UnmanagedType.I1)] bool donation,
             [MarshalAs(UnmanagedType.LPUTF8Str)] string fee_rate,
@@ -194,32 +226,54 @@ namespace RgbLib
             [MarshalAs(UnmanagedType.LPUTF8Str)] string expiration_timestamp_opt,
             [MarshalAs(UnmanagedType.I1)] bool dry_run);
 
-        // Rust: rgblib_send_end(wallet:&COpaqueStruct, online:&COpaqueStruct, signed_psbt:*const c_char, skip_sync:bool) -> CResultString
+        // Rust: rgblib_send_end(wallet, online: *const c_char,
+        //                      signed_psbt) -> CResultString
+        // CHANGED in v0.3.0-beta.21: `skip_sync` parameter removed.
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
         public static extern CResultString rgblib_send_end(
             ref COpaqueStruct wallet,
-            ref COpaqueStruct online,
-            [MarshalAs(UnmanagedType.LPUTF8Str)] string signed_psbt,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string online,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string signed_psbt);
+
+        // Rust: rgblib_send_btc(wallet, online: *const c_char, address, amount,
+        //                      fee_rate, skip_sync) -> CResultString
+        // NEW in v0.3.0-beta.21.
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern CResultString rgblib_send_btc(
+            ref COpaqueStruct wallet,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string online,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string address,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string amount,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string fee_rate,
             [MarshalAs(UnmanagedType.I1)] bool skip_sync);
 
-        // Rust: rgblib_list_transfers(wallet:&COpaqueStruct, asset_id_opt:*const c_char) -> CResultString
+        // Rust: rgblib_sign_psbt(wallet, unsigned_psbt) -> CResultString
+        // NEW in v0.3.0-beta.21.
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern CResultString rgblib_sign_psbt(
+            ref COpaqueStruct wallet,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string unsigned_psbt);
+
+        // Rust: rgblib_list_transfers(wallet, asset_id_opt) -> CResultString
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
         public static extern CResultString rgblib_list_transfers(
             ref COpaqueStruct wallet,
             [MarshalAs(UnmanagedType.LPUTF8Str)] string asset_id_opt);
 
-        // Rust: rgblib_list_transactions(wallet:&COpaqueStruct, online:&COpaqueStruct, skip_sync:bool) -> CResultString
+        // Rust: rgblib_list_transactions(wallet, online: *const c_char,
+        //                               skip_sync) -> CResultString
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
         public static extern CResultString rgblib_list_transactions(
             ref COpaqueStruct wallet,
-            ref COpaqueStruct online,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string online,
             [MarshalAs(UnmanagedType.I1)] bool skip_sync);
 
-        // Rust: rgblib_refresh(wallet:&COpaqueStruct, online:&COpaqueStruct, asset_id_opt:*const c_char, filter:*const c_char, skip_sync:bool) -> CResultString
+        // Rust: rgblib_refresh(wallet, online: *const c_char, asset_id_opt,
+        //                     filter, skip_sync) -> CResultString
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
         public static extern CResultString rgblib_refresh(
             ref COpaqueStruct wallet,
-            ref COpaqueStruct online,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string online,
             [MarshalAs(UnmanagedType.LPUTF8Str)] string asset_id_opt,
             [MarshalAs(UnmanagedType.LPUTF8Str)] string filter,
             [MarshalAs(UnmanagedType.I1)] bool skip_sync);
@@ -228,19 +282,19 @@ namespace RgbLib
         // Backup Operations
         // ============================================
 
-        // Rust: rgblib_backup(wallet:&COpaqueStruct, backup_path:*const c_char, password:*const c_char) -> CResult
+        // Rust: rgblib_backup(wallet, backup_path, password) -> CResult
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
         public static extern CResult rgblib_backup(
             ref COpaqueStruct wallet,
             [MarshalAs(UnmanagedType.LPUTF8Str)] string backup_path,
             [MarshalAs(UnmanagedType.LPUTF8Str)] string password);
 
-        // Rust: rgblib_backup_info(wallet:&COpaqueStruct) -> CResultString
+        // Rust: rgblib_backup_info(wallet) -> CResultString
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
         public static extern CResultString rgblib_backup_info(
             ref COpaqueStruct wallet);
 
-        // Rust: rgblib_restore_backup(backup_path:*const c_char, password:*const c_char, target_dir:*const c_char) -> CResult
+        // Rust: rgblib_restore_backup(backup_path, password, target_dir) -> CResult
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
         public static extern CResult rgblib_restore_backup(
             [MarshalAs(UnmanagedType.LPUTF8Str)] string backup_path,
@@ -251,14 +305,15 @@ namespace RgbLib
         // Other Operations
         // ============================================
 
-        // Rust: rgblib_get_fee_estimation(wallet:&COpaqueStruct, online:&COpaqueStruct, blocks:*const c_char) -> CResultString
+        // Rust: rgblib_get_fee_estimation(wallet, online: *const c_char,
+        //                                blocks) -> CResultString
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
         public static extern CResultString rgblib_get_fee_estimation(
             ref COpaqueStruct wallet,
-            ref COpaqueStruct online,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string online,
             [MarshalAs(UnmanagedType.LPUTF8Str)] string blocks);
 
-        // Rust: rgblib_finalize_psbt(wallet:&COpaqueStruct, signed_psbt:*const c_char) -> CResultString
+        // Rust: rgblib_finalize_psbt(wallet, signed_psbt) -> CResultString
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
         public static extern CResultString rgblib_finalize_psbt(
             ref COpaqueStruct wallet,
