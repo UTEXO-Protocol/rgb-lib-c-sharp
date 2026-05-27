@@ -107,12 +107,17 @@ jobs:
     name: Create Release
     needs: build
     runs-on: ubuntu-latest
-    # The default GITHUB_TOKEN scope on this repo is `contents: read`, which
-    # causes softprops/action-gh-release to fail with HTTP 403 when it tries
-    # to create the tag + release. We need write access to repository
-    # contents so the action can create the release and push the tag.
+    # contents:  write — softprops/action-gh-release pushes the tag and
+    #                    creates the GitHub Release object.
+    # id-token: write — Sigstore needs an OIDC token to keyless-sign the
+    #                    SLSA provenance attestation produced by the
+    #                    `provenance` job below.
     permissions:
       contents: write
+      id-token: write
+    outputs:
+      hashes: ${{ steps.subjects.outputs.hashes }}
+      tag: ${{ steps.subjects.outputs.tag }}
 
     steps:
       - name: Checkout repository
@@ -184,9 +189,11 @@ jobs:
               <PackageLicenseExpression>MIT</PackageLicenseExpression>
               <RepositoryUrl>https://github.com/UTEXO-Protocol/rgb-lib-c-sharp</RepositoryUrl>
               <PackageTags>rgb;bitcoin;smart-contracts;rgb-lib</PackageTags>
+              <PackageReadmeFile>README.md</PackageReadmeFile>
             </PropertyGroup>
             <ItemGroup>
               <None Include="runtimes/**/*" Pack="true" PackagePath="runtimes" />
+              <None Include="../../README.md" Pack="true" PackagePath="" />
             </ItemGroup>
           </Project>
           CSPROJ
@@ -208,23 +215,34 @@ jobs:
         shell: bash
 
       - name: Create Release
-        uses: softprops/action-gh-release@v1
+        uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.rgb_lib_version.outputs.version }}
           name: Release ${{ steps.rgb_lib_version.outputs.version }}
           body: |
             ## rgb-lib C# Bindings ${{ steps.rgb_lib_version.outputs.version }}
-            
+
             C# bindings for rgb-lib built from [UTEXO-Protocol/rgb-lib](https://github.com/UTEXO-Protocol/rgb-lib/releases/tag/${{ steps.rgb_lib_version.outputs.version }})
-            
+
             ### Supported Platforms
             - Linux x64 (`linux-x64`)
             - macOS ARM64 (`osx-arm64`)
             - Windows x64 (`win-x64`)
-            
+
             ### Installation
             ```bash
             dotnet add package RgbLib --version ${{ steps.rgb_lib_version.outputs.version }}
+            ```
+
+            ### Verifying this release
+            A SLSA Level 3 build provenance attestation (`multiple.intoto.jsonl`)
+            is attached to this release. Verify with:
+
+            ```bash
+            slsa-verifier verify-artifact RgbLib.*.nupkg \
+              --provenance-path multiple.intoto.jsonl \
+              --source-uri github.com/UTEXO-Protocol/rgb-lib-c-sharp \
+              --source-tag ${{ steps.rgb_lib_version.outputs.version }}
             ```
           files: |
             release/*.nupkg
@@ -232,4 +250,51 @@ jobs:
           prerelease: ${{ contains(steps.rgb_lib_version.outputs.version, 'beta') || contains(steps.rgb_lib_version.outputs.version, 'alpha') }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push to nuget.org
+        # Publishes RgbLib.<version>.nupkg to https://www.nuget.org/packages/RgbLib
+        # --skip-duplicate makes re-running the workflow for the same tag safe.
+        run: |
+          set -euo pipefail
+          dotnet nuget push release/*.nupkg \
+            --api-key "$NUGET_API_KEY" \
+            --source https://api.nuget.org/v3/index.json \
+            --skip-duplicate
+        env:
+          NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
+
+      - name: Export SLSA subjects
+        # slsa-github-generator expects a base64-encoded multi-line list of
+        # "<sha256>  <name>" lines (the standard sha256sum format) — one per
+        # artifact to attest. We attest the final .nupkg.
+        id: subjects
+        run: |
+          set -euo pipefail
+          (cd release && sha256sum *.nupkg | tee /tmp/subjects.txt)
+          HASHES=$(base64 -w0 < /tmp/subjects.txt)
+          echo "hashes=$HASHES" >> "$GITHUB_OUTPUT"
+          echo "tag=${{ steps.rgb_lib_version.outputs.version }}" >> "$GITHUB_OUTPUT"
+
+  # SLSA Level 3 generic provenance generator.
+  # Runs in an isolated reusable workflow (separate runner, scoped OIDC token),
+  # signs the attestation keyless via Sigstore, records it in the public Rekor
+  # transparency log, and attaches `multiple.intoto.jsonl` to the Release
+  # created above.
+  #
+  # Consumers can verify the produced .nupkg with:
+  #   slsa-verifier verify-artifact RgbLib.<version>.nupkg \
+  #     --provenance-path multiple.intoto.jsonl \
+  #     --source-uri github.com/UTEXO-Protocol/rgb-lib-c-sharp \
+  #     --source-tag v0.3.0-beta.XX
+  provenance:
+    needs: release
+    permissions:
+      actions: read       # read workflow metadata for the attestation
+      id-token: write     # mint the OIDC token Sigstore uses to sign
+      contents: write     # attach the attestation file to the Release
+    uses: slsa-framework/slsa-github-generator/.github/workflows/generator_generic_slsa3.yml@v2.1.0
+    with:
+      base64-subjects: "${{ needs.release.outputs.hashes }}"
+      upload-assets: true
+      upload-tag-name: "${{ needs.release.outputs.tag }}"
 
