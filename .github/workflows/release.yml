@@ -9,9 +9,14 @@ on:
   workflow_dispatch:
     inputs:
       rgb_lib_version:
-        description: 'rgb-lib version to use (e.g., v0.3.0-beta.5)'
+        description: 'Native rgb-lib release to consume (e.g., v0.3.0-beta.21). This is the tag in UTEXO-Protocol/rgb-lib whose CFFI assets we download.'
         required: true
         type: string
+      package_version:
+        description: 'NuGet package version & tag suffix (e.g., 0.3.0-beta.21.1). If empty, defaults to rgb_lib_version without the leading "v". Use this to publish a hotfix that bundles the same native libs.'
+        required: false
+        type: string
+        default: ''
 
 jobs:
   build:
@@ -123,14 +128,41 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Get rgb-lib version
+      - name: Resolve versions
+        # `rgb_lib_version`  — the upstream native tag (e.g. v0.3.0-beta.21).
+        # `package_version`  — the NuGet package version we publish under
+        #                      (e.g. 0.3.0-beta.21.1 for a hotfix without
+        #                      moving the upstream rgb-lib tag).
+        # `package_tag`      — same as package_version but with a leading "v",
+        #                      used as the GitHub Release / Git tag name.
         id: rgb_lib_version
         run: |
+          set -euo pipefail
           if [ "${{ github.event_name }}" == "repository_dispatch" ]; then
-            echo "version=${{ github.event.client_payload.version }}" >> $GITHUB_OUTPUT
-          elif [ "${{ github.event_name }}" == "workflow_dispatch" ]; then
-            echo "version=${{ inputs.rgb_lib_version }}" >> $GITHUB_OUTPUT
+            NATIVE_VERSION="${{ github.event.client_payload.version }}"
+          else
+            NATIVE_VERSION="${{ inputs.rgb_lib_version }}"
           fi
+
+          PKG_VERSION="${{ inputs.package_version }}"
+          if [ -z "$PKG_VERSION" ]; then
+            # default: same as native, without the leading "v"
+            PKG_VERSION="${NATIVE_VERSION#v}"
+          fi
+
+          # GitHub Release / Git tag must include the leading "v".
+          case "$PKG_VERSION" in
+            v*) PKG_TAG="$PKG_VERSION" ;;
+            *)  PKG_TAG="v$PKG_VERSION" ;;
+          esac
+
+          echo "version=$NATIVE_VERSION" >> "$GITHUB_OUTPUT"
+          echo "package_version=$PKG_VERSION" >> "$GITHUB_OUTPUT"
+          echo "package_tag=$PKG_TAG" >> "$GITHUB_OUTPUT"
+
+          echo "rgb-lib native version : $NATIVE_VERSION"
+          echo "NuGet package version  : $PKG_VERSION"
+          echo "GitHub Release tag     : $PKG_TAG"
         shell: bash
 
       - name: Setup .NET
@@ -169,9 +201,7 @@ jobs:
 
       - name: Update csproj for multi-platform
         run: |
-          # Remove 'v' prefix from version for NuGet
-          NUGET_VERSION="${{ steps.rgb_lib_version.outputs.version }}"
-          NUGET_VERSION="${NUGET_VERSION#v}"
+          NUGET_VERSION="${{ steps.rgb_lib_version.outputs.package_version }}"
           echo "NuGet version: $NUGET_VERSION"
           
           # Add native library references to csproj
@@ -214,15 +244,70 @@ jobs:
           dotnet pack -c Release -o ../../release
         shell: bash
 
+      - name: Smoke test (ABI compatibility)
+        # Builds a tiny consumer app that depends on the .nupkg we just packed
+        # and runs RgbLibWallet.GenerateKeys("Regtest"). This is the canonical
+        # call that fails with `InvalidWitnessVersion` (or similar) when the
+        # managed P/Invoke layout drifts from the native ABI. If we publish
+        # without this gate we get exactly the broken `RgbLib 0.3.0-beta.21`
+        # that this project shipped earlier — so this step is the bridge that
+        # keeps managed bindings and native libs in lockstep.
+        run: |
+          set -euo pipefail
+          PKG_VERSION="${{ steps.rgb_lib_version.outputs.package_version }}"
+
+          mkdir -p smoke
+          cd smoke
+
+          cat > Program.cs <<'CS'
+          using RgbLib;
+          var keys = RgbLibWallet.GenerateKeys("Regtest");
+          if (string.IsNullOrWhiteSpace(keys))
+          {
+              throw new System.Exception("GenerateKeys returned empty payload");
+          }
+          System.Console.WriteLine($"Smoke OK: {keys.Substring(0, System.Math.Min(64, keys.Length))}...");
+          CS
+
+          cat > smoke.csproj <<CSPROJ
+          <Project Sdk="Microsoft.NET.Sdk">
+            <PropertyGroup>
+              <OutputType>Exe</OutputType>
+              <TargetFramework>net8.0</TargetFramework>
+              <RuntimeIdentifier>linux-x64</RuntimeIdentifier>
+              <SelfContained>false</SelfContained>
+              <Nullable>enable</Nullable>
+            </PropertyGroup>
+            <ItemGroup>
+              <PackageReference Include="RgbLib" Version="$PKG_VERSION" />
+            </ItemGroup>
+          </Project>
+          CSPROJ
+
+          cat > nuget.config <<'NUGET'
+          <?xml version="1.0" encoding="utf-8"?>
+          <configuration>
+            <packageSources>
+              <clear />
+              <add key="local-built" value="../release" />
+            </packageSources>
+          </configuration>
+          NUGET
+
+          dotnet restore
+          dotnet run -c Release
+        shell: bash
+
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.rgb_lib_version.outputs.version }}
-          name: Release ${{ steps.rgb_lib_version.outputs.version }}
+          tag_name: ${{ steps.rgb_lib_version.outputs.package_tag }}
+          name: Release ${{ steps.rgb_lib_version.outputs.package_tag }}
           body: |
-            ## rgb-lib C# Bindings ${{ steps.rgb_lib_version.outputs.version }}
+            ## rgb-lib C# Bindings ${{ steps.rgb_lib_version.outputs.package_tag }}
 
-            C# bindings for rgb-lib built from [UTEXO-Protocol/rgb-lib](https://github.com/UTEXO-Protocol/rgb-lib/releases/tag/${{ steps.rgb_lib_version.outputs.version }})
+            C# bindings for rgb-lib (native libs from
+            [UTEXO-Protocol/rgb-lib `${{ steps.rgb_lib_version.outputs.version }}`](https://github.com/UTEXO-Protocol/rgb-lib/releases/tag/${{ steps.rgb_lib_version.outputs.version }})).
 
             ### Supported Platforms
             - Linux x64 (`linux-x64`)
@@ -231,23 +316,23 @@ jobs:
 
             ### Installation
             ```bash
-            dotnet add package RgbLib --version ${{ steps.rgb_lib_version.outputs.version }}
+            dotnet add package RgbLib --version ${{ steps.rgb_lib_version.outputs.package_version }}
             ```
 
             ### Verifying this release
-            A SLSA Level 3 build provenance attestation (`multiple.intoto.jsonl`)
-            is attached to this release. Verify with:
+            A SLSA Level 3 build provenance attestation is attached to this
+            release. Verify with:
 
             ```bash
-            slsa-verifier verify-artifact RgbLib.*.nupkg \
-              --provenance-path multiple.intoto.jsonl \
+            slsa-verifier verify-artifact RgbLib.${{ steps.rgb_lib_version.outputs.package_version }}.nupkg \
+              --provenance-path RgbLib.${{ steps.rgb_lib_version.outputs.package_version }}.nupkg.intoto.jsonl \
               --source-uri github.com/UTEXO-Protocol/rgb-lib-c-sharp \
-              --source-tag ${{ steps.rgb_lib_version.outputs.version }}
+              --source-tag ${{ steps.rgb_lib_version.outputs.package_tag }}
             ```
           files: |
             release/*.nupkg
           draft: false
-          prerelease: ${{ contains(steps.rgb_lib_version.outputs.version, 'beta') || contains(steps.rgb_lib_version.outputs.version, 'alpha') }}
+          prerelease: ${{ contains(steps.rgb_lib_version.outputs.package_version, 'beta') || contains(steps.rgb_lib_version.outputs.package_version, 'alpha') }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -273,7 +358,7 @@ jobs:
           (cd release && sha256sum *.nupkg | tee /tmp/subjects.txt)
           HASHES=$(base64 -w0 < /tmp/subjects.txt)
           echo "hashes=$HASHES" >> "$GITHUB_OUTPUT"
-          echo "tag=${{ steps.rgb_lib_version.outputs.version }}" >> "$GITHUB_OUTPUT"
+          echo "tag=${{ steps.rgb_lib_version.outputs.package_tag }}" >> "$GITHUB_OUTPUT"
 
   # SLSA Level 3 generic provenance generator.
   # Runs in an isolated reusable workflow (separate runner, scoped OIDC token),

@@ -1,21 +1,53 @@
 using System;
+using System.Text.Json;
 
 namespace RgbLib
 {
     /// <summary>
-    /// High-level wrapper for rgb-lib wallet operations
+    /// High-level wrapper for rgb-lib wallet operations.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Tracks the native ABI of <c>rgb-lib v0.3.0-beta.21</c>. The C# public surface is
+    /// kept binary-compatible with previous beta.18 releases: callers that pass an
+    /// Electrum URL into <see cref="GoOnline"/>, or a <c>skipSync</c> flag into
+    /// <see cref="SendEnd"/>, continue to compile and run.
+    /// </para>
+    /// <para>
+    /// Two facts about the v0.3.0-beta.21 ABI that affect this wrapper:
+    /// </para>
+    /// <list type="bullet">
+    ///   <item>
+    ///     <description>
+    ///       <c>Online</c> is no longer an opaque native struct. <c>rgblib_go_online</c>
+    ///       now takes a JSON-serialized <c>OnlineOptions</c> and returns a JSON-serialized
+    ///       <c>Online { id }</c>. Every operation that previously took an
+    ///       <c>*const COpaqueStruct online</c> now takes that JSON as <c>*const c_char</c>.
+    ///       This wrapper stores the JSON in <see cref="_onlineJson"/> and threads it
+    ///       through the rest of the calls.
+    ///     </description>
+    ///   </item>
+    ///   <item>
+    ///     <description>
+    ///       <c>generate_keys</c> / <c>restore_keys</c> grew a required <c>witness_version</c>
+    ///       parameter. The wrapper defaults it to <c>"Taproot"</c>, matching rgb-lib's own
+    ///       default, and exposes an overload for callers that need <c>"SegWitV0"</c>.
+    ///     </description>
+    ///   </item>
+    /// </list>
+    /// </remarks>
     public class RgbLibWallet : IDisposable
     {
         private COpaqueStruct _wallet;
-        private COpaqueStruct _online;
+        // The serialized Online { id } returned by go_online. Empty/null when offline.
+        private string? _onlineJson;
         private bool _disposed;
 
         /// <summary>
-        /// Creates a new RGB wallet
+        /// Creates a new RGB wallet.
         /// </summary>
-        /// <param name="walletData">JSON wallet configuration</param>
-        /// <param name="keys">JSON keys data</param>
+        /// <param name="walletData">JSON wallet configuration (matches the rust <c>WalletData</c>).</param>
+        /// <param name="keys">JSON keys data (matches the rust <c>SinglesigKeys</c>).</param>
         public RgbLibWallet(string walletData, string keys)
         {
             var r = NativeMethods.rgblib_new_wallet(walletData, keys);
@@ -28,11 +60,20 @@ namespace RgbLib
         }
 
         /// <summary>
-        /// Generate new keys for the specified Bitcoin network
+        /// Generate new keys for the specified Bitcoin network, using the default witness
+        /// version (<c>Taproot</c>).
         /// </summary>
         public static string GenerateKeys(string bitcoinNetwork)
+            => GenerateKeys(bitcoinNetwork, "Taproot");
+
+        /// <summary>
+        /// Generate new keys for the specified Bitcoin network and explicit witness version.
+        /// </summary>
+        /// <param name="bitcoinNetwork">One of <c>Mainnet</c>, <c>Testnet</c>, <c>Testnet4</c>, <c>Signet</c>, <c>Regtest</c>, <c>SignetCustom</c>.</param>
+        /// <param name="witnessVersion">Either <c>Taproot</c> (BIP86) or <c>SegWitV0</c> (BIP84).</param>
+        public static string GenerateKeys(string bitcoinNetwork, string witnessVersion)
         {
-            var r = NativeMethods.rgblib_generate_keys(bitcoinNetwork);
+            var r = NativeMethods.rgblib_generate_keys(bitcoinNetwork, witnessVersion);
             if (!r.IsSuccess)
             {
                 throw new RgbLibException(r.GetError() ?? "Failed to generate keys");
@@ -41,11 +82,17 @@ namespace RgbLib
         }
 
         /// <summary>
-        /// Restore keys from mnemonic
+        /// Restore keys from mnemonic, using the default witness version (<c>Taproot</c>).
         /// </summary>
         public static string RestoreKeys(string bitcoinNetwork, string mnemonic)
+            => RestoreKeys(bitcoinNetwork, mnemonic, "Taproot");
+
+        /// <summary>
+        /// Restore keys from mnemonic with explicit witness version.
+        /// </summary>
+        public static string RestoreKeys(string bitcoinNetwork, string mnemonic, string witnessVersion)
         {
-            var r = NativeMethods.rgblib_restore_keys(bitcoinNetwork, mnemonic);
+            var r = NativeMethods.rgblib_restore_keys(bitcoinNetwork, mnemonic, witnessVersion);
             if (!r.IsSuccess)
             {
                 throw new RgbLibException(r.GetError() ?? "Failed to restore keys");
@@ -54,23 +101,45 @@ namespace RgbLib
         }
 
         /// <summary>
-        /// Go online and connect to electrum server
+        /// Go online with the given Electrum/Esplora indexer URL.
         /// </summary>
+        /// <remarks>
+        /// Internally this builds an <c>OnlineOptions</c> JSON with
+        /// <c>{ indexer_url, skip_consistency_check, vanilla_sync_lookback: 100 }</c>
+        /// and calls <c>rgblib_go_online</c>. The returned <c>Online</c> JSON is
+        /// stored on this instance and reused by every subsequent operation.
+        /// </remarks>
+        /// <param name="electrumUrl">URL of the indexer (Electrum/Esplora endpoint).</param>
+        /// <param name="skipConsistencyCheck">Skip the BDK / rgb-lib consistency check.</param>
         public void GoOnline(string electrumUrl, bool skipConsistencyCheck = false)
         {
             EnsureNotDisposed();
 
-            var r = NativeMethods.rgblib_go_online(ref _wallet, skipConsistencyCheck, electrumUrl);
+            // OnlineOptions JSON shape comes from
+            //   rgb-lib v0.3.0-beta.21: src/wallet/objects.rs (struct OnlineOptions)
+            // All three fields are mandatory (no #[serde(default)]).
+            var optionsJson = JsonSerializer.Serialize(new
+            {
+                indexer_url = electrumUrl,
+                skip_consistency_check = skipConsistencyCheck,
+                vanilla_sync_lookback = 100u,
+            });
+
+            var r = NativeMethods.rgblib_go_online(ref _wallet, optionsJson);
             if (!r.IsSuccess)
             {
-                throw new RgbLibException("Failed to go online");
+                throw new RgbLibException(r.GetError() ?? "Failed to go online");
             }
 
-            _online = r.inner;
+            _onlineJson = r.GetResult();
+            if (string.IsNullOrEmpty(_onlineJson))
+            {
+                throw new RgbLibException("Empty Online JSON returned from go_online");
+            }
         }
 
         /// <summary>
-        /// Get a new address
+        /// Get a new address.
         /// </summary>
         public string GetAddress()
         {
@@ -86,14 +155,14 @@ namespace RgbLib
         }
 
         /// <summary>
-        /// Get BTC balance
+        /// Get BTC balance.
         /// </summary>
         public string GetBtcBalance(bool skipSync = false)
         {
             EnsureNotDisposed();
             EnsureOnline();
 
-            var r = NativeMethods.rgblib_get_btc_balance(ref _wallet, ref _online, skipSync);
+            var r = NativeMethods.rgblib_get_btc_balance(ref _wallet, _onlineJson!, skipSync);
             if (!r.IsSuccess)
             {
                 throw new RgbLibException(r.GetError() ?? "Failed to get BTC balance");
@@ -103,7 +172,7 @@ namespace RgbLib
         }
 
         /// <summary>
-        /// Get asset balance
+        /// Get asset balance.
         /// </summary>
         public string GetAssetBalance(string assetId)
         {
@@ -119,10 +188,12 @@ namespace RgbLib
         }
 
         /// <summary>
-        /// Create UTXOs
-        /// NOTE: Rust ABI expects num/size/fee_rate as strings (num_opt/size_opt/fee_rate: *const c_char).
-        /// So this method now takes strings. Pass "" to use defaults.
+        /// Create UTXOs (blocking variant — internally signs and broadcasts).
         /// </summary>
+        /// <remarks>
+        /// Rust ABI takes <c>num_opt</c>, <c>size_opt</c>, <c>fee_rate</c> as strings
+        /// (<c>*const c_char</c>); pass <c>""</c> to use defaults.
+        /// </remarks>
         public string CreateUtxos(
             bool upTo = false,
             string numOpt = "",
@@ -133,7 +204,8 @@ namespace RgbLib
             EnsureNotDisposed();
             EnsureOnline();
 
-            var r = NativeMethods.rgblib_create_utxos(ref _wallet, ref _online, upTo, numOpt, sizeOpt, feeRate, skipSync);
+            var r = NativeMethods.rgblib_create_utxos(
+                ref _wallet, _onlineJson!, upTo, numOpt, sizeOpt, feeRate, skipSync);
             if (!r.IsSuccess)
             {
                 throw new RgbLibException(r.GetError() ?? "Failed to create UTXOs");
@@ -143,7 +215,7 @@ namespace RgbLib
         }
 
         /// <summary>
-        /// List assets
+        /// List assets.
         /// </summary>
         public string ListAssets(string filterAssetSchemas = "[]")
         {
@@ -159,8 +231,7 @@ namespace RgbLib
         }
 
         /// <summary>
-        /// Issue NIA (Non-Inflatable Asset)
-        /// NOTE: Rust ABI precision is string (*const c_char)
+        /// Issue NIA (Non-Inflatable Asset).
         /// </summary>
         public string IssueAssetNia(string ticker, string name, string precision, string amounts)
         {
@@ -176,15 +247,22 @@ namespace RgbLib
         }
 
         /// <summary>
-        /// Begin send operation
-        /// NOTE: Rust ABI fee_rate and min_confirmations are strings
+        /// Begin send operation.
         /// </summary>
-        public string SendBegin(string recipientMap, bool donation = false, string feeRate = "", string minConfirmations = "", string expirationTimestampOpt = "", bool dryRun = false)
+        public string SendBegin(
+            string recipientMap,
+            bool donation = false,
+            string feeRate = "",
+            string minConfirmations = "",
+            string expirationTimestampOpt = "",
+            bool dryRun = false)
         {
             EnsureNotDisposed();
             EnsureOnline();
 
-            var r = NativeMethods.rgblib_send_begin(ref _wallet, ref _online, recipientMap, donation, feeRate, minConfirmations, expirationTimestampOpt, dryRun);
+            var r = NativeMethods.rgblib_send_begin(
+                ref _wallet, _onlineJson!, recipientMap, donation,
+                feeRate, minConfirmations, expirationTimestampOpt, dryRun);
             if (!r.IsSuccess)
             {
                 throw new RgbLibException(r.GetError() ?? "Failed to begin send");
@@ -194,14 +272,20 @@ namespace RgbLib
         }
 
         /// <summary>
-        /// End send operation
+        /// End send operation.
         /// </summary>
+        /// <remarks>
+        /// The <paramref name="skipSync"/> parameter is kept for source compatibility
+        /// with earlier wrappers (v0.3.0-beta.18 and prior), but the v0.3.0-beta.21
+        /// native ABI no longer accepts it. The value is silently ignored.
+        /// </remarks>
         public string SendEnd(string signedPsbt, bool skipSync = false)
         {
+            _ = skipSync; // intentionally unused — removed from native ABI in v0.3.0-beta.21
             EnsureNotDisposed();
             EnsureOnline();
 
-            var r = NativeMethods.rgblib_send_end(ref _wallet, ref _online, signedPsbt, skipSync);
+            var r = NativeMethods.rgblib_send_end(ref _wallet, _onlineJson!, signedPsbt);
             if (!r.IsSuccess)
             {
                 throw new RgbLibException(r.GetError() ?? "Failed to end send");
@@ -211,8 +295,7 @@ namespace RgbLib
         }
 
         /// <summary>
-        /// List transfers for an asset
-        /// NOTE: Rust ABI takes asset_id_opt as string
+        /// List transfers for an asset.
         /// </summary>
         public string ListTransfers(string assetIdOpt = "")
         {
@@ -228,15 +311,14 @@ namespace RgbLib
         }
 
         /// <summary>
-        /// Refresh wallet state
-        /// NOTE: Rust ABI asset_id_opt/filter are strings
+        /// Refresh wallet state.
         /// </summary>
         public string Refresh(string assetIdOpt = "", string filter = "", bool skipSync = false)
         {
             EnsureNotDisposed();
             EnsureOnline();
 
-            var r = NativeMethods.rgblib_refresh(ref _wallet, ref _online, assetIdOpt, filter, skipSync);
+            var r = NativeMethods.rgblib_refresh(ref _wallet, _onlineJson!, assetIdOpt, filter, skipSync);
             if (!r.IsSuccess)
             {
                 throw new RgbLibException(r.GetError() ?? "Failed to refresh");
@@ -246,9 +328,11 @@ namespace RgbLib
         }
 
         /// <summary>
-        /// Backup wallet
-        /// Rust ABI returns CResult (no string payload). Return "OK" on success.
+        /// Backup wallet.
         /// </summary>
+        /// <remarks>
+        /// Rust ABI returns <c>CResult</c> (no string payload). Returns <c>"OK"</c> on success.
+        /// </remarks>
         public string Backup(string backupPath, string password)
         {
             EnsureNotDisposed();
@@ -269,7 +353,7 @@ namespace RgbLib
 
         private void EnsureOnline()
         {
-            if (_online.ptr == IntPtr.Zero)
+            if (string.IsNullOrEmpty(_onlineJson))
                 throw new InvalidOperationException("Wallet is not online. Call GoOnline() first.");
         }
 
@@ -283,11 +367,8 @@ namespace RgbLib
         {
             if (_disposed) return;
 
-            if (_online.ptr != IntPtr.Zero)
-            {
-                NativeMethods.free_online(_online);
-                _online = default;
-            }
+            // No native free for `_onlineJson` — it is a managed string in v0.3.0-beta.21.
+            _onlineJson = null;
 
             if (_wallet.ptr != IntPtr.Zero)
             {
@@ -305,7 +386,7 @@ namespace RgbLib
     }
 
     /// <summary>
-    /// Exception thrown by rgb-lib operations
+    /// Exception thrown by rgb-lib operations.
     /// </summary>
     public class RgbLibException : Exception
     {
