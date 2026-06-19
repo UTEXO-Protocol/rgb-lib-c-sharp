@@ -1,0 +1,100 @@
+name: Test Library
+
+on:
+  repository_dispatch:
+    types: [rgb-lib-release]
+
+  workflow_run:
+    workflows: ["Build and Release"]
+    types:
+      - completed
+
+  workflow_dispatch:
+    inputs:
+      bitcoin_network:
+        description: 'Bitcoin network (signet, testnet, regtest)'
+        required: false
+        default: 'signet'
+        type: string
+
+  push:
+    branches:
+      - main
+    paths:
+      - 'src/**'
+      - 'tests/**'
+
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  test:
+    name: Test (${{ matrix.rid }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            rid: linux-x64
+            lib_name: librgblibcffi.so
+            target: x86_64-unknown-linux-gnu
+          - runner: macos-latest
+            rid: osx-arm64
+            lib_name: librgblibcffi.dylib
+            target: aarch64-apple-darwin
+          - runner: windows-latest
+            rid: win-x64
+            lib_name: rgblibcffi.dll
+            target: x86_64-pc-windows-msvc
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Get latest rgb-lib version
+        id: rgb_lib_version
+        run: |
+          VERSION=$(curl -s -H "Authorization: token ${{ secrets.GITHUB_TOKEN }}" \
+            https://api.github.com/repos/UTEXO-Protocol/rgb-lib/releases | jq -r '.[0].tag_name')
+          echo "version=$VERSION" >> $GITHUB_OUTPUT
+          echo "Using rgb-lib version: $VERSION"
+        shell: bash
+
+      - name: Download rgb-lib C-FFI library
+        run: |
+          DOWNLOAD_URL="https://github.com/UTEXO-Protocol/rgb-lib/releases/download/${{ steps.rgb_lib_version.outputs.version }}/rgb-lib-cffi-${{ matrix.target }}.zip"
+          echo "Downloading from: $DOWNLOAD_URL"
+          curl -L -o cffi.zip "$DOWNLOAD_URL"
+          unzip -o cffi.zip
+          mkdir -p src/RgbLib/runtimes/${{ matrix.rid }}/native
+          cp ${{ matrix.lib_name }} src/RgbLib/runtimes/${{ matrix.rid }}/native/
+          ls -la src/RgbLib/runtimes/${{ matrix.rid }}/native/
+        shell: bash
+
+      - name: Build
+        run: |
+          cd src/RgbLib
+          dotnet build -c Release
+        shell: bash
+
+      - name: Run tests
+        env:
+          BITCOIN_NETWORK: ${{ inputs.bitcoin_network || 'signet' }}
+          MNEMONIC: ${{ secrets.TEST_MNEMONIC }}
+          ACCOUNT_XPUB_VANILLA: ${{ secrets.TEST_ACCOUNT_XPUB_VANILLA }}
+          ACCOUNT_XPUB_COLORED: ${{ secrets.TEST_ACCOUNT_XPUB_COLORED }}
+          MASTER_FINGERPRINT: ${{ secrets.TEST_MASTER_FINGERPRINT }}
+          INDEXER_URL: ${{ secrets.TEST_INDEXER_URL }}
+          LD_LIBRARY_PATH: ${{ github.workspace }}/src/RgbLib/runtimes/${{ matrix.rid }}/native
+          DYLD_LIBRARY_PATH: ${{ github.workspace }}/src/RgbLib/runtimes/${{ matrix.rid }}/native
+        run: |
+          cd tests/RgbLib.Tests
+          dotnet test -c Release --logger "console;verbosity=detailed"
+        shell: bash
