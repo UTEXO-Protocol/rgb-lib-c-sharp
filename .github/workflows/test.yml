@@ -1,0 +1,95 @@
+name: Test
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  smoke-offline:
+    name: Offline smoke
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.94.0'
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Build native library
+        run: make build-lib
+
+      - name: Build bindings
+        run: make build
+
+      - name: Run offline smoke test
+        run: make smoke-offline
+
+  smoke-regtest:
+    name: Regtest smoke
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.94.0'
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Start regtest services
+        run: docker compose -p rgb-lib-csharp -f rgb-lib/tests/compose.yaml up -d bitcoind electrs proxy
+
+      - name: Wait for bitcoind
+        run: |
+          for i in $(seq 1 60); do
+            if docker compose -p rgb-lib-csharp -f rgb-lib/tests/compose.yaml exec -T -u blits bitcoind bitcoin-cli -regtest getblockcount >/dev/null 2>&1; then
+              exit 0
+            fi
+            sleep 2
+          done
+          docker compose -p rgb-lib-csharp -f rgb-lib/tests/compose.yaml logs bitcoind
+          exit 1
+
+      - name: Wait for electrs and proxy
+        run: |
+          for port in 50001 3000; do
+            for i in $(seq 1 60); do
+              if (echo > /dev/tcp/127.0.0.1/$port) 2>/dev/null; then
+                break
+              fi
+              sleep 2
+            done
+          done
+
+      - name: Build native library and bindings
+        run: make build-lib build
+
+      - name: Run regtest smoke test
+        run: |
+          COOKIE=$(docker compose -p rgb-lib-csharp -f rgb-lib/tests/compose.yaml exec -T bitcoind cat /srv/app/.bitcoin/regtest/.cookie | tr -d '\r\n')
+          BITCOIND_RPC_COOKIE="$COOKIE" make smoke-regtest
+
+      - name: Stop regtest services
+        if: always()
+        run: docker compose -p rgb-lib-csharp -f rgb-lib/tests/compose.yaml down

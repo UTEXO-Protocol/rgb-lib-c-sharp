@@ -1,18 +1,16 @@
 # rgb-lib-c-sharp
 
-C# bindings for [rgb-lib](https://github.com/UTEXO-Protocol/rgb-lib) - RGB smart contracts library for Bitcoin.
+C# bindings for [rgb-lib](https://github.com/RGB-Tools/rgb-lib), generated with [UniFFI](https://mozilla.github.io/uniffi-rs/) from the `rgb-lib` submodule (pinned at release `0.3.0-beta.8`).
+
+The bindings are generated from the same UniFFI definitions used by the Kotlin, Python and Swift bindings. There is no hand-written FFI layer: the Rust `rgb-lib` source comes from the `rgb-lib` git submodule and the C# API is produced by `uniffi-bindgen-cs`.
 
 ## Installation
 
 ```bash
-dotnet add package RgbLib
+dotnet add package RgbLib --version 0.3.1-beta.8
 ```
 
-Or add to your `.csproj`:
-
-```xml
-<PackageReference Include="RgbLib" Version="0.3.0-beta.5" />
-```
+Package versions use `0.3.1-beta.N` so they sort above the previously published `0.3.0-beta.*` packages; the native `rgb-lib` version is pinned by the `rgb-lib` submodule.
 
 ## Supported Platforms
 
@@ -25,97 +23,54 @@ Or add to your `.csproj`:
 ```csharp
 using RgbLib;
 
-// Generate new keys
-var keysJson = RgbLibWallet.GenerateKeys("testnet");
-Console.WriteLine($"Keys: {keysJson}");
+var keys = RgbLibMethods.GenerateKeys(BitcoinNetwork.Regtest, WitnessVersion.Taproot);
 
-// Create wallet configuration
-var walletData = @"{
-    ""data_dir"": ""/tmp/rgb-wallet"",
-    ""bitcoin_network"": ""testnet"",
-    ""database_type"": ""sqlite"",
-    ""max_allocations_per_utxo"": 5,
-    ""pubkey"": ""your_pubkey_here"",
-    ""mnemonic"": ""your mnemonic words here""
-}";
+var walletData = new WalletData(
+    DataDir: "/tmp/rgb-wallet",
+    BitcoinNetwork: BitcoinNetwork.Regtest,
+    DatabaseType: DatabaseType.Sqlite,
+    MaxAllocationsPerUtxo: 25,
+    SupportedSchemas: new[] { AssetSchema.Nia, AssetSchema.Uda, AssetSchema.Cfa, AssetSchema.Ifa, AssetSchema.Bfa },
+    AllowRecklessSchemas: false,
+    AddressReuseVanilla: false,
+    AddressReuseColoredAuto: false);
 
-// Create and use wallet
-using (var wallet = new RgbLibWallet(walletData))
-{
-    // Go online
-    wallet.GoOnline("ssl://electrum.blockstream.info:60002");
-    
-    // Get address
-    var address = wallet.GetAddress();
-    Console.WriteLine($"Address: {address}");
-    
-    // Get BTC balance
-    var balance = wallet.GetBtcBalance();
-    Console.WriteLine($"Balance: {balance}");
-    
-    // List assets
-    var assets = wallet.ListAssets();
-    Console.WriteLine($"Assets: {assets}");
-}
+var keysData = new SinglesigKeys(
+    AccountXpubVanilla: keys.AccountXpubVanilla,
+    AccountXpubColored: keys.AccountXpubColored,
+    VanillaKeychain: null,
+    MasterFingerprint: keys.MasterFingerprint,
+    Mnemonic: keys.Mnemonic,
+    WitnessVersion: keys.WitnessVersion);
+
+using var wallet = new Wallet(walletData, keysData);
+Console.WriteLine(wallet.GetAddress());
+
+var assets = wallet.ListAssets(Array.Empty<AssetSchema>());
 ```
 
-## Low-Level API
+Errors are typed exceptions derived from `RgbLibException` (for example `RgbLibException.AssetNotFound`, `RgbLibException.InvalidMnemonic`).
 
-For more control, use the `NativeMethods` class directly:
+## Breaking change from previous versions
 
-```csharp
-using RgbLib;
-
-// Direct P/Invoke calls
-var result = NativeMethods.rgblib_generate_keys("testnet");
-if (result.IsSuccess)
-{
-    Console.WriteLine(result.GetResult());
-}
-else
-{
-    Console.WriteLine($"Error: {result.GetError()}");
-}
-```
+Earlier versions of this package exposed a hand-written wrapper (`RgbLibWallet`, `NativeMethods`) that took and returned JSON strings over the `c-ffi` ABI. That wrapper has been replaced by the generated, typed API in the `RgbLib` namespace. See the samples above and the generated `src/RgbLib/generated/rgb_lib.cs` for the full surface.
 
 ## Building from Source
 
-### Prerequisites
-
-- .NET 8.0 SDK
-- Native rgb-lib library (`librgblibcffi.so`, `librgblibcffi.dylib`, or `rgblibcffi.dll`)
-
-### Build
-
 ```bash
-# Clone repository
-git clone https://github.com/UTEXO-Protocol/rgb-lib-c-sharp.git
+git clone --recurse-submodules https://github.com/UTEXO-Protocol/rgb-lib-c-sharp.git
 cd rgb-lib-c-sharp
-
-# Build
-dotnet build
-
-# Run tests
-dotnet test
+make build-lib
+make generate
+make build
+make smoke-offline
 ```
 
-## Automatic Releases
-
-This repository is automatically updated when a new version of `rgb-lib` is released. The CI/CD pipeline:
-
-1. Detects new `rgb-lib` release
-2. Downloads pre-compiled native libraries
-3. Builds C# bindings
-4. Creates NuGet package
-5. Publishes release
-
-## License
-
-MIT License
+See [BUILD_INSTRUCTIONS.md](BUILD_INSTRUCTIONS.md) for prerequisites, generator pinning and regtest smoke tests.
 
 ## Links
 
-- [rgb-lib](https://github.com/UTEXO-Protocol/rgb-lib) - Main Rust library
+- [rgb-lib](https://github.com/RGB-Tools/rgb-lib) - Main Rust library
 - [rgb-lib-go](https://github.com/UTEXO-Protocol/rgb-lib-go) - Go bindings
 - [rgb-lib-nodejs](https://github.com/UTEXO-Protocol/rgb-lib-nodejs) - Node.js bindings
-- [csbindgen](https://github.com/Cysharp/csbindgen) - C# FFI generator
+- [uniffi-bindgen-cs](https://github.com/NordSecurity/uniffi-bindgen-cs) - C# bindings generator

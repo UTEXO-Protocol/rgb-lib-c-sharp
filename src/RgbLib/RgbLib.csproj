@@ -5,20 +5,23 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    
-    <!-- NuGet Package Info -->
+    <RootNamespace>RgbLib</RootNamespace>
+    <AssemblyName>RgbLib</AssemblyName>
+
     <PackageId>RgbLib</PackageId>
-    <Version>0.3.0-beta.18</Version>
+    <!-- Sorts above previously published 0.3.0-beta.* NuGet versions; native rgb-lib is 0.3.0-beta.8. -->
+    <Version>0.3.1-beta.8</Version>
     <Authors>UTEXO-Protocol</Authors>
     <Description>C# bindings for rgb-lib - RGB smart contracts library</Description>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <RepositoryUrl>https://github.com/UTEXO-Protocol/rgb-lib-c-sharp</RepositoryUrl>
     <PackageTags>rgb;bitcoin;smart-contracts;rgb-lib</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- Native library will be included at build time -->
+    <None Include="../../README.md" Pack="true" PackagePath="" />
+    <None Include="runtimes/**/*" Pack="true" PackagePath="runtimes" />
   </ItemGroup>
 
 </Project>
-

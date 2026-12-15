@@ -8,115 +8,98 @@ on:
   # Manual trigger
   workflow_dispatch:
     inputs:
-      rgb_lib_version:
-        description: 'Native rgb-lib release to consume (e.g., v0.3.0-beta.21). This is the tag in UTEXO-Protocol/rgb-lib whose CFFI assets we download.'
+      package_version:
+        description: 'NuGet package version & release tag (required; must sort above published versions, e.g. 0.3.1-beta.8)'
         required: true
         type: string
-      package_version:
-        description: 'NuGet package version & tag suffix (e.g., 0.3.0-beta.21.1). If empty, defaults to rgb_lib_version without the leading "v". Use this to publish a hotfix that bundles the same native libs.'
-        required: false
-        type: string
-        default: ''
 
 jobs:
+  generate:
+    name: Generate bindings
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.94.0'
+
+      - name: Generate C# bindings
+        run: make generate
+
+      - name: Upload generated bindings
+        uses: actions/upload-artifact@v4
+        with:
+          name: rgblib-generated
+          path: src/RgbLib/generated/rgb_lib.cs
+
   build:
     name: Build (${{ matrix.rid }})
     runs-on: ${{ matrix.runner }}
+    needs: generate
     strategy:
       fail-fast: false
       matrix:
         include:
-          # Linux x64
           - runner: ubuntu-latest
             rid: linux-x64
-            lib_name: librgblibcffi.so
-            target: x86_64-unknown-linux-gnu
-          # macOS ARM64 (Apple Silicon)
+            lib_name: librgblibuniffi.so
           - runner: macos-latest
             rid: osx-arm64
-            lib_name: librgblibcffi.dylib
-            target: aarch64-apple-darwin
-          # Windows x64
+            lib_name: librgblibuniffi.dylib
           - runner: windows-latest
             rid: win-x64
-            lib_name: rgblibcffi.dll
-            target: x86_64-pc-windows-msvc
+            lib_name: rgblibuniffi.dll
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
-      - name: Get rgb-lib version
-        id: rgb_lib_version
-        run: |
-          if [ "${{ github.event_name }}" == "repository_dispatch" ]; then
-            echo "version=${{ github.event.client_payload.version }}" >> $GITHUB_OUTPUT
-          elif [ "${{ github.event_name }}" == "workflow_dispatch" ]; then
-            echo "version=${{ inputs.rgb_lib_version }}" >> $GITHUB_OUTPUT
-          fi
-        shell: bash
+      - name: Download generated bindings
+        uses: actions/download-artifact@v4
+        with:
+          name: rgblib-generated
+          path: src/RgbLib/generated
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.94.0'
 
       - name: Setup .NET
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
 
-      - name: Download rgb-lib C-FFI library
+      - name: Build native library from submodule
+        shell: bash
         run: |
-          VERSION="${{ steps.rgb_lib_version.outputs.version }}"
-          TARGET="${{ matrix.target }}"
-          LIB_NAME="${{ matrix.lib_name }}"
-          
-          echo "Downloading rgb-lib $VERSION for $TARGET..."
-          
-          # Download from rgb-lib releases
-          DOWNLOAD_URL="https://github.com/UTEXO-Protocol/rgb-lib/releases/download/${VERSION}/rgb-lib-cffi-${TARGET}.zip"
-          
-          echo "URL: $DOWNLOAD_URL"
-          curl -L -o cffi.zip "$DOWNLOAD_URL"
-          
-          # Extract
-          unzip -o cffi.zip
-          
-          # Create native directory
+          set -euo pipefail
+          cargo build --release --locked --manifest-path rgb-lib/bindings/uniffi/Cargo.toml
           mkdir -p src/RgbLib/runtimes/${{ matrix.rid }}/native
-          
-          # Copy library
-          cp $LIB_NAME src/RgbLib/runtimes/${{ matrix.rid }}/native/
-          
-          echo "Library copied to src/RgbLib/runtimes/${{ matrix.rid }}/native/$LIB_NAME"
-          ls -la src/RgbLib/runtimes/${{ matrix.rid }}/native/
-        shell: bash
+          cp rgb-lib/bindings/uniffi/target/release/${{ matrix.lib_name }} \
+            src/RgbLib/runtimes/${{ matrix.rid }}/native/
 
-      - name: Build
-        run: |
-          cd src/RgbLib
-          dotnet build -c Release
+      - name: Build library
         shell: bash
+        run: dotnet build -c Release src/RgbLib/RgbLib.csproj
 
-      - name: Pack NuGet
-        run: |
-          cd src/RgbLib
-          dotnet pack -c Release -o ../../packages
-        shell: bash
-
-      - name: Upload artifact
+      - name: Upload native runtime
         uses: actions/upload-artifact@v4
         with:
-          name: rgblib-${{ matrix.rid }}
-          path: |
-            src/RgbLib/runtimes/
-            packages/*.nupkg
+          name: rgblib-native-${{ matrix.rid }}
+          path: src/RgbLib/runtimes/${{ matrix.rid }}/native/${{ matrix.lib_name }}
 
   release:
     name: Create Release
-    needs: build
+    needs: [generate, build]
     runs-on: ubuntu-latest
-    # contents:  write — softprops/action-gh-release pushes the tag and
-    #                    creates the GitHub Release object.
-    # id-token: write — Sigstore needs an OIDC token to keyless-sign the
-    #                    SLSA provenance attestation produced by the
-    #                    `provenance` job below.
     permissions:
       contents: write
       id-token: write
@@ -127,148 +110,87 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
-      - name: Resolve versions
-        # `rgb_lib_version`  — the upstream native tag (e.g. v0.3.0-beta.21).
-        # `package_version`  — the NuGet package version we publish under
-        #                      (e.g. 0.3.0-beta.21.1 for a hotfix without
-        #                      moving the upstream rgb-lib tag).
-        # `package_tag`      — same as package_version but with a leading "v",
-        #                      used as the GitHub Release / Git tag name.
-        id: rgb_lib_version
-        run: |
-          set -euo pipefail
-          if [ "${{ github.event_name }}" == "repository_dispatch" ]; then
-            NATIVE_VERSION="${{ github.event.client_payload.version }}"
-          else
-            NATIVE_VERSION="${{ inputs.rgb_lib_version }}"
-          fi
-
-          PKG_VERSION="${{ inputs.package_version }}"
-          if [ -z "$PKG_VERSION" ]; then
-            # default: same as native, without the leading "v"
-            PKG_VERSION="${NATIVE_VERSION#v}"
-          fi
-
-          # GitHub Release / Git tag must include the leading "v".
-          case "$PKG_VERSION" in
-            v*) PKG_TAG="$PKG_VERSION" ;;
-            *)  PKG_TAG="v$PKG_VERSION" ;;
-          esac
-
-          echo "version=$NATIVE_VERSION" >> "$GITHUB_OUTPUT"
-          echo "package_version=$PKG_VERSION" >> "$GITHUB_OUTPUT"
-          echo "package_tag=$PKG_TAG" >> "$GITHUB_OUTPUT"
-
-          echo "rgb-lib native version : $NATIVE_VERSION"
-          echo "NuGet package version  : $PKG_VERSION"
-          echo "GitHub Release tag     : $PKG_TAG"
-        shell: bash
+      - name: Download generated bindings
+        uses: actions/download-artifact@v4
+        with:
+          name: rgblib-generated
+          path: src/RgbLib/generated
 
       - name: Setup .NET
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
 
-      - name: Download all artifacts
+      - name: Download native runtimes
         uses: actions/download-artifact@v4
         with:
           path: artifacts
 
-      - name: Prepare combined package
-        run: |
-          mkdir -p combined/runtimes
-          
-          echo "=== Artifact structure ==="
-          find artifacts -type f -name "*.so" -o -name "*.dylib" | head -20
-          ls -laR artifacts/
-          
-          # Copy all native libraries from each platform artifact
-          for artifact_dir in artifacts/rgblib-*/; do
-            echo "Processing: $artifact_dir"
-            
-            # Find and copy runtimes
-            if [ -d "$artifact_dir/src/RgbLib/runtimes" ]; then
-              cp -r "$artifact_dir/src/RgbLib/runtimes/"* combined/runtimes/
-            elif [ -d "$artifact_dir/runtimes" ]; then
-              cp -r "$artifact_dir/runtimes/"* combined/runtimes/
-            fi
-          done
-          
-          echo "=== Combined runtimes ==="
-          ls -laR combined/
+      - name: Resolve versions
+        id: version
         shell: bash
-
-      - name: Update csproj for multi-platform
-        run: |
-          NUGET_VERSION="${{ steps.rgb_lib_version.outputs.package_version }}"
-          echo "NuGet version: $NUGET_VERSION"
-          
-          # Add native library references to csproj
-          cat > src/RgbLib/RgbLib.csproj <<CSPROJ
-          <Project Sdk="Microsoft.NET.Sdk">
-            <PropertyGroup>
-              <TargetFramework>net8.0</TargetFramework>
-              <ImplicitUsings>enable</ImplicitUsings>
-              <Nullable>enable</Nullable>
-              <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-              <PackageId>RgbLib</PackageId>
-              <Version>${NUGET_VERSION}</Version>
-              <Authors>UTEXO-Protocol</Authors>
-              <Description>C# bindings for rgb-lib - RGB smart contracts library</Description>
-              <PackageLicenseExpression>MIT</PackageLicenseExpression>
-              <RepositoryUrl>https://github.com/UTEXO-Protocol/rgb-lib-c-sharp</RepositoryUrl>
-              <PackageTags>rgb;bitcoin;smart-contracts;rgb-lib</PackageTags>
-              <PackageReadmeFile>README.md</PackageReadmeFile>
-            </PropertyGroup>
-            <ItemGroup>
-              <None Include="runtimes/**/*" Pack="true" PackagePath="runtimes" />
-              <None Include="../../README.md" Pack="true" PackagePath="" />
-            </ItemGroup>
-          </Project>
-          CSPROJ
-          
-          # Remove leading spaces from csproj
-          sed -i 's/^          //' src/RgbLib/RgbLib.csproj
-          
-          echo "Generated csproj:"
-          cat src/RgbLib/RgbLib.csproj
-          
-          # Copy runtimes
-          cp -r combined/runtimes src/RgbLib/
-        shell: bash
-
-      - name: Build final package
-        run: |
-          cd src/RgbLib
-          dotnet pack -c Release -o ../../release
-        shell: bash
-
-      - name: Smoke test (ABI compatibility)
-        # Builds a tiny consumer app that depends on the .nupkg we just packed
-        # and runs RgbLibWallet.GenerateKeys("Regtest"). This is the canonical
-        # call that fails with `InvalidWitnessVersion` (or similar) when the
-        # managed P/Invoke layout drifts from the native ABI. If we publish
-        # without this gate we get exactly the broken `RgbLib 0.3.0-beta.21`
-        # that this project shipped earlier — so this step is the bridge that
-        # keeps managed bindings and native libs in lockstep.
         run: |
           set -euo pipefail
-          PKG_VERSION="${{ steps.rgb_lib_version.outputs.package_version }}"
+          NATIVE_VERSION=$(grep -m1 '^version = ' rgb-lib/Cargo.toml | sed 's/.*"\(.*\)".*/\1/')
+          PKG_VERSION="${{ inputs.package_version }}"
+          if [ -z "$PKG_VERSION" ] && [ "${{ github.event_name }}" = "repository_dispatch" ]; then
+            PKG_VERSION="${{ github.event.client_payload.package_version }}"
+          fi
+          if [ -z "$PKG_VERSION" ]; then
+            echo "package_version is required" >&2
+            exit 1
+          fi
+          case "$PKG_VERSION" in
+            v*) PKG_TAG="$PKG_VERSION" ;;
+            *)  PKG_TAG="v$PKG_VERSION" ;;
+          esac
+          if git ls-remote --exit-code --tags origin "refs/tags/$PKG_TAG" >/dev/null 2>&1; then
+            echo "Tag $PKG_TAG already exists" >&2
+            exit 1
+          fi
+          echo "native_version=$NATIVE_VERSION" >> "$GITHUB_OUTPUT"
+          echo "package_version=$PKG_VERSION" >> "$GITHUB_OUTPUT"
+          echo "package_tag=$PKG_TAG" >> "$GITHUB_OUTPUT"
+          echo "rgb-lib version      : $NATIVE_VERSION"
+          echo "NuGet package version: $PKG_VERSION"
+          echo "GitHub Release tag   : $PKG_TAG"
 
+      - name: Assemble runtimes
+        shell: bash
+        run: |
+          set -euo pipefail
+          for rid in linux-x64 osx-arm64 win-x64; do
+            mkdir -p "src/RgbLib/runtimes/$rid/native"
+            cp artifacts/rgblib-native-$rid/* "src/RgbLib/runtimes/$rid/native/"
+          done
+          find src/RgbLib/runtimes -type f | sort
+
+      - name: Pack NuGet
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet pack -c Release src/RgbLib/RgbLib.csproj \
+            -p:Version=${{ steps.version.outputs.package_version }} -o release
+
+      - name: Smoke test packed package
+        shell: bash
+        run: |
+          set -euo pipefail
+          PKG_VERSION="${{ steps.version.outputs.package_version }}"
           mkdir -p smoke
           cd smoke
-
           cat > Program.cs <<'CS'
           using RgbLib;
-          var keys = RgbLibWallet.GenerateKeys("Regtest");
-          if (string.IsNullOrWhiteSpace(keys))
+          var keys = RgbLibMethods.GenerateKeys(BitcoinNetwork.Regtest, WitnessVersion.Taproot);
+          if (string.IsNullOrWhiteSpace(keys.Mnemonic))
           {
-              throw new System.Exception("GenerateKeys returned empty payload");
+              throw new System.Exception("GenerateKeys returned empty mnemonic");
           }
-          System.Console.WriteLine($"Smoke OK: {keys.Substring(0, System.Math.Min(64, keys.Length))}...");
+          System.Console.WriteLine($"Smoke OK: fingerprint={keys.MasterFingerprint}");
           CS
-
           cat > smoke.csproj <<CSPROJ
           <Project Sdk="Microsoft.NET.Sdk">
             <PropertyGroup>
@@ -283,7 +205,6 @@ jobs:
             </ItemGroup>
           </Project>
           CSPROJ
-
           cat > nuget.config <<'NUGET'
           <?xml version="1.0" encoding="utf-8"?>
           <configuration>
@@ -293,21 +214,18 @@ jobs:
             </packageSources>
           </configuration>
           NUGET
-
           dotnet restore
           dotnet run -c Release
-        shell: bash
 
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.rgb_lib_version.outputs.package_tag }}
-          name: Release ${{ steps.rgb_lib_version.outputs.package_tag }}
+          tag_name: ${{ steps.version.outputs.package_tag }}
+          name: Release ${{ steps.version.outputs.package_tag }}
           body: |
-            ## rgb-lib C# Bindings ${{ steps.rgb_lib_version.outputs.package_tag }}
+            ## rgb-lib C# Bindings ${{ steps.version.outputs.package_tag }}
 
-            C# bindings for rgb-lib (native libs from
-            [UTEXO-Protocol/rgb-lib `${{ steps.rgb_lib_version.outputs.version }}`](https://github.com/UTEXO-Protocol/rgb-lib/releases/tag/${{ steps.rgb_lib_version.outputs.version }})).
+            Built from the [rgb-lib](https://github.com/RGB-Tools/rgb-lib) submodule at `${{ steps.version.outputs.native_version }}`.
 
             ### Supported Platforms
             - Linux x64 (`linux-x64`)
@@ -316,29 +234,16 @@ jobs:
 
             ### Installation
             ```bash
-            dotnet add package RgbLib --version ${{ steps.rgb_lib_version.outputs.package_version }}
-            ```
-
-            ### Verifying this release
-            A SLSA Level 3 build provenance attestation is attached to this
-            release. Verify with:
-
-            ```bash
-            slsa-verifier verify-artifact RgbLib.${{ steps.rgb_lib_version.outputs.package_version }}.nupkg \
-              --provenance-path RgbLib.${{ steps.rgb_lib_version.outputs.package_version }}.nupkg.intoto.jsonl \
-              --source-uri github.com/UTEXO-Protocol/rgb-lib-c-sharp \
-              --source-tag ${{ steps.rgb_lib_version.outputs.package_tag }}
+            dotnet add package RgbLib --version ${{ steps.version.outputs.package_version }}
             ```
           files: |
             release/*.nupkg
           draft: false
-          prerelease: ${{ contains(steps.rgb_lib_version.outputs.package_version, 'beta') || contains(steps.rgb_lib_version.outputs.package_version, 'alpha') }}
+          prerelease: ${{ contains(steps.version.outputs.package_version, 'beta') || contains(steps.version.outputs.package_version, 'alpha') }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Push to nuget.org
-        # Publishes RgbLib.<version>.nupkg to https://www.nuget.org/packages/RgbLib
-        # --skip-duplicate makes re-running the workflow for the same tag safe.
         run: |
           set -euo pipefail
           dotnet nuget push release/*.nupkg \
@@ -349,37 +254,22 @@ jobs:
           NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
 
       - name: Export SLSA subjects
-        # slsa-github-generator expects a base64-encoded multi-line list of
-        # "<sha256>  <name>" lines (the standard sha256sum format) — one per
-        # artifact to attest. We attest the final .nupkg.
         id: subjects
         run: |
           set -euo pipefail
           (cd release && sha256sum *.nupkg | tee /tmp/subjects.txt)
           HASHES=$(base64 -w0 < /tmp/subjects.txt)
           echo "hashes=$HASHES" >> "$GITHUB_OUTPUT"
-          echo "tag=${{ steps.rgb_lib_version.outputs.package_tag }}" >> "$GITHUB_OUTPUT"
+          echo "tag=${{ steps.version.outputs.package_tag }}" >> "$GITHUB_OUTPUT"
 
-  # SLSA Level 3 generic provenance generator.
-  # Runs in an isolated reusable workflow (separate runner, scoped OIDC token),
-  # signs the attestation keyless via Sigstore, records it in the public Rekor
-  # transparency log, and attaches `multiple.intoto.jsonl` to the Release
-  # created above.
-  #
-  # Consumers can verify the produced .nupkg with:
-  #   slsa-verifier verify-artifact RgbLib.<version>.nupkg \
-  #     --provenance-path multiple.intoto.jsonl \
-  #     --source-uri github.com/UTEXO-Protocol/rgb-lib-c-sharp \
-  #     --source-tag v0.3.0-beta.XX
   provenance:
     needs: release
     permissions:
-      actions: read       # read workflow metadata for the attestation
-      id-token: write     # mint the OIDC token Sigstore uses to sign
-      contents: write     # attach the attestation file to the Release
+      actions: read
+      id-token: write
+      contents: write
     uses: slsa-framework/slsa-github-generator/.github/workflows/generator_generic_slsa3.yml@v2.1.0
     with:
       base64-subjects: "${{ needs.release.outputs.hashes }}"
       upload-assets: true
       upload-tag-name: "${{ needs.release.outputs.tag }}"
-
