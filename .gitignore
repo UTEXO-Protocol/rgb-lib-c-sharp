@@ -47,3 +47,13 @@ Thumbs.db
 *.tmp
 *.temp
 
+
+# Local build output
+lib/
+.build/
+src/RgbLib/runtimes/
+src/RgbLib/generated/
+packages/
+release/
+artifacts/
+
